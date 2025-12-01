@@ -1,0 +1,65 @@
+# Scene configuration
+scene:
+  ply_file: "ConferenceHall.ply"
+  scene_name: "scene_1"
+
+# Rendering configuration
+rendering:
+  width: 1920
+  height: 1080
+  fps: 30
+  panorama_duration: 10  # seconds
+  object_tour_duration: 15  # seconds (optional)
+  test_frames: 90  # Set to a number to render only first N frames (for testing), set to null/0 for full render
+
+# Camera configuration
+camera:
+  fov: 60
+  near: 0.1
+  far: 1000
+  orbit_radius_multiplier: 0.3  # Multiplier for camera radius (0.8 keeps camera well inside the mesh)
+  vertical_movement_amplitude: 0.3
+  min_safe_distance: 0.5  # Minimum distance from point cloud (in scene units)
+  density_threshold: 50.0  # Density threshold for solid objects (points per unit volume) - higher = less sensitive
+  walkthrough_start_height: 100.0  # Starting Y offset relative to scene center for walkthrough path
+  # Starting position (if null, will use scene center + walkthrough_start_height)
+  start_position:
+    x: 0.0  # null = use scene center X, or specify absolute value
+    y: 0.0  # null = use scene center Y + walkthrough_start_height, or specify absolute value
+    z: 0.0  # null = use scene center Z - half_depth*0.6, or specify absolute value
+
+# Path planning configuration
+path_planning:
+  panorama_type: "forward"  # Options: circular_orbit, figure_eight, spiral, walkthrough, forward
+  num_keyframes: 8
+  smoothness: 0.5
+
+# Object detection configuration (optional)
+detection:
+  enabled: false  # Enable object detection
+  yolo_enabled: false  # Enable YOLO object detection overlays on frames (required for projection mode)
+  yolo_model: "yolov8s.pt"  # YOLO model: yolov8n.pt (nano), yolov8s.pt (small), yolov8m.pt (medium), yolov8l.pt (large), yolov8x.pt (xlarge)
+  method: "manual"  # Options: manual, automatic
+  confidence_threshold: 0.3  # Confidence threshold for YOLO detections (0.0-1.0) - lower = more detections
+  iou_threshold: 0.01  # IoU threshold for NMS (0.0-1.0) - lower = keep more overlapping detections
+  imgsz: 1920  # Image size for inference (larger = better detection but slower) - options: 640, 1280, 1920
+  detection_interval: 1  # Run detection every N frames (1 = every frame, 5 = every 5th frame, etc.)
+  tracker_iou_threshold: 0.3  # IoU threshold for tracking objects across frames (0.0-1.0) - higher = stricter matching
+  tracker_history_length: 5  # Number of frames to keep in history for class voting (higher = more stable but slower to adapt)
+  yolo_3d_enabled: true  # Enable 3D object detection
+  detection_mode_3d: "direct"  # Mode: "direct" (YOLO3D-style point cloud clustering) or "projection" (project 2D to 3D)
+  view_radius_3d: 200.0  # Radius around camera for 3D detection (for direct mode) - very large radius to detect objects far ahead
+  min_points_3d: 20  # Minimum points to consider an object (for direct mode) - lowered for better detection
+  cluster_eps_3d: 2.0  # DBSCAN eps parameter for clustering (for direct mode) - increased to group nearby points better
+  min_samples_3d: 5  # DBSCAN min_samples parameter (for direct mode) - lowered to detect smaller objects
+  max_object_size_3d: 80.0  # Maximum size of detected objects (any dimension) - filters out very large clusters like walls (increased proportionally with view_radius)
+  max_horizontal_size_3d: 60.0  # Maximum horizontal size (X or Z dimension) - filters out walls and large structures (increased proportionally with view_radius)
+
+# Output configuration
+output:
+  base_dir: "outputs"
+  save_frames: false  # Set to true to keep individual frames
+  video_codec: "libx264"
+  video_preset: "slow"
+  video_crf: 18
+

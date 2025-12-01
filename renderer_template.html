@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gaussian Splatting Renderer</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+        }
+        #container {
+            width: {{WIDTH}}px;
+            height: {{HEIGHT}}px;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div id="container"></div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.178.0/three.module.js",
+            "@sparkjsdev/spark": "https://sparkjs.dev/releases/spark/0.1.10/spark.module.js"
+        }
+    }
+    </script>
+    <script type="module">
+        import * as THREE from 'three';
+        import { SplatMesh } from '@sparkjsdev/spark';
+
+        // Scene setup
+        const container = document.getElementById('container');
+        const width = {{WIDTH}};
+        const height = {{HEIGHT}};
+        
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera({{FOV}}, width / height, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ 
+            antialias: true,
+            preserveDrawingBuffer: true // Important for frame capture
+        });
+        renderer.setSize(width, height);
+        renderer.setPixelRatio(1); // Fixed pixel ratio for consistent output
+        container.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        scene.add(ambientLight);
+
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
+        directionalLight.position.set(5, 5, 5);
+        scene.add(directionalLight);
+
+        // Global variables for camera animation
+        window.sceneReady = false;
+        window.sceneCenter = new THREE.Vector3();
+        window.sceneSize = new THREE.Vector3();
+        window.cameraRadius = 5;
+        window.splatMesh = null; // Store reference to splat mesh for rotation
+        
+        // Load the .ply file
+        const plyUrl = '{{PLY_PATH}}';
+        console.log('Starting to load PLY file from:', plyUrl);
+        console.log('SplatMesh available:', typeof SplatMesh !== 'undefined');
+        
+        // Fetch the file as ArrayBuffer first, then create SplatMesh from it
+        // This avoids browser request abort issues
+        console.log('Fetching PLY file as ArrayBuffer...');
+        (async () => {
+            try {
+                const response = await fetch(plyUrl);
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                console.log('PLY file fetch started, Content-Length:', response.headers.get('Content-Length'), 'bytes');
+                const contentLength = parseInt(response.headers.get('Content-Length') || '0');
+                let loadedBytes = 0;
+                
+                // Track progress
+                const reader = response.body.getReader();
+                const chunks = [];
+                
+                // Read all chunks
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    
+                    chunks.push(value);
+                    loadedBytes += value.length;
+                    if (contentLength > 0) {
+                        const percent = Math.round((loadedBytes / contentLength) * 100);
+                        // Log every 25% to reduce verbosity
+                        if (percent % 25 === 0 || loadedBytes === contentLength) {
+                            console.log(`Loading progress: ${percent}% (${Math.round(loadedBytes/1024/1024)}MB / ${Math.round(contentLength/1024/1024)}MB)`);
+                        }
+                    }
+                }
+                
+                // Combine all chunks into single ArrayBuffer
+                const totalLength = chunks.reduce((acc, chunk) => acc + chunk.length, 0);
+                const result = new Uint8Array(totalLength);
+                let offset = 0;
+                for (const chunk of chunks) {
+                    result.set(chunk, offset);
+                    offset += chunk.length;
+                }
+                console.log('PLY file fully loaded into memory:', result.length, 'bytes');
+                
+                // Try to extract bounds from PLY header if available
+                let plyBounds = null;
+                try {
+                    const textDecoder = new TextDecoder('utf-8');
+                    const headerText = textDecoder.decode(result.slice(0, Math.min(8192, result.length)));
+                    const headerLines = headerText.split('\n');
+                    
+                    // Look for comments or metadata that might contain bounds
+                    for (const line of headerLines) {
+                        if (line.includes('bounds') || line.includes('min') || line.includes('max')) {
+                            // Try to extract numeric values
+                            const numbers = line.match(/[-+]?[0-9]*\.?[0-9]+/g);
+                            if (numbers && numbers.length >= 6) {
+                                plyBounds = {
+                                    min: { x: parseFloat(numbers[0]), y: parseFloat(numbers[1]), z: parseFloat(numbers[2]) },
+                                    max: { x: parseFloat(numbers[3]), y: parseFloat(numbers[4]), z: parseFloat(numbers[5]) }
+                                };
+                                console.log('Found bounds in PLY header:', plyBounds);
+                                break;
+                            }
+                        }
+                    }
+                } catch (e) {
+                    // Ignore errors in header parsing
+                }
+                
+                // Store PLY bounds globally for use in bounds calculation
+                window.plyBounds = plyBounds;
+                
+                // Create Blob from ArrayBuffer
+                const blob = new Blob([result], { type: 'application/octet-stream' });
+                const blobUrl = URL.createObjectURL(blob);
+                console.log('Created blob URL from loaded data');
+                
+                // Create SplatMesh from blob URL
+                const splatMesh = new SplatMesh({ 
+                    url: blobUrl
+                });
+                
+                // Store reference globally
+                window.splatMesh = splatMesh;
+                
+                console.log('SplatMesh created from blob, waiting for load/error events...');
+                setupSplatMesh(splatMesh);
+            } catch (err) {
+                console.error('Failed to fetch PLY file:', err);
+                window.dispatchEvent(new CustomEvent('scene-error', { 
+                    detail: new Error(`Cannot fetch PLY file: ${err.message}`) 
+                }));
+            }
+        })();
+        
+        function setupSplatMesh(splatMesh) {
+            console.log('Setting up SplatMesh event listeners...');
+            
+            // Flag to prevent handleLoad from running twice
+            let loadHandled = false;
+            
+            // Define the load handler function
+            const handleLoad = () => {
+                // Prevent duplicate execution
+                if (loadHandled) {
+                    return;
+                }
+                loadHandled = true;
+                
+                console.log('Splat mesh loaded successfully!');
+                
+                // Wait longer for SplatMesh to fully initialize and render
+                setTimeout(() => {
+                    try {
+                        // Force a render to ensure everything is initialized
+                        renderer.render(scene, camera);
+                        
+                        // Update matrix world to ensure transformations are applied
+                        splatMesh.updateMatrixWorld(true);
+                        
+                        // Calculate scene bounds - try multiple methods including accessing splat data
+                        let box = new THREE.Box3();
+                        let center, size;
+                        let boundsFound = false;
+                        
+                        // Method 1: Try accessing geometry attributes directly (for point-based data)
+                        if (splatMesh.children && splatMesh.children.length > 0) {
+                            const childMesh = splatMesh.children[0];
+                            if (childMesh && childMesh.geometry) {
+                                const geometry = childMesh.geometry;
+                                
+                                // Try to get position attribute
+                                if (geometry.attributes && geometry.attributes.position) {
+                                    const positions = geometry.attributes.position;
+                                    if (positions.count > 0) {
+                                        box = new THREE.Box3();
+                                        for (let i = 0; i < positions.count; i++) {
+                                            const x = positions.getX(i);
+                                            const y = positions.getY(i);
+                                            const z = positions.getZ(i);
+                                            const point = new THREE.Vector3(x, y, z);
+                                            point.applyMatrix4(childMesh.matrixWorld);
+                                            box.expandByPoint(point);
+                                        }
+                                        if (!box.isEmpty()) {
+                                            boundsFound = true;
+                                            console.log('Found bounds from position attributes:', box.min, box.max);
+                                        }
+                                    }
+                                }
+                                
+                                // If that didn't work, try computeBoundingBox on geometry
+                                if (!boundsFound) {
+                                    geometry.computeBoundingBox();
+                                    if (geometry.boundingBox && !geometry.boundingBox.isEmpty()) {
+                                        box.copy(geometry.boundingBox);
+                                        box.applyMatrix4(childMesh.matrixWorld);
+                                        boundsFound = true;
+                                        console.log('Found bounds from geometry boundingBox:', box.min, box.max);
+                                    }
+                                }
+                            }
+                        }
+                        
+                        // Method 2: Try setFromObject on the mesh itself
+                        if (!boundsFound) {
+                            box.setFromObject(splatMesh);
+                            if (!box.isEmpty() && !(box.max.x === box.min.x && box.max.y === box.min.y && box.max.z === box.min.z)) {
+                                boundsFound = true;
+                                console.log('Found bounds from setFromObject:', box.min, box.max);
+                            }
+                        }
+                        
+                        // Method 3: Try directly accessing the child Mesh
+                        if (!boundsFound && splatMesh.children.length > 0) {
+                            const childMesh = splatMesh.children[0];
+                            if (childMesh) {
+                                childMesh.updateMatrixWorld(true);
+                                box = new THREE.Box3().setFromObject(childMesh);
+                                if (!box.isEmpty() && !(box.max.x === box.min.x && box.max.y === box.min.y && box.max.z === box.min.z)) {
+                                    boundsFound = true;
+                                    console.log('Found bounds from child setFromObject:', box.min, box.max);
+                                }
+                            }
+                        }
+                        
+                        // Method 4: Try traversing all children more thoroughly
+                        if (!boundsFound) {
+                            box = new THREE.Box3();
+                            splatMesh.traverse((child) => {
+                                if (child.geometry) {
+                                    child.updateMatrixWorld(true);
+                                    // Try setFromObject
+                                    const childBox = new THREE.Box3().setFromObject(child);
+                                    if (!childBox.isEmpty() && !(childBox.max.x === childBox.min.x && childBox.max.y === childBox.min.y && childBox.max.z === childBox.min.z)) {
+                                        box.expandByBox(childBox);
+                                        boundsFound = true;
+                                    } else {
+                                        // Try geometry bounding box
+                                        child.geometry.computeBoundingBox();
+                                        if (child.geometry.boundingBox && !child.geometry.boundingBox.isEmpty()) {
+                                            const geomBox = new THREE.Box3().copy(child.geometry.boundingBox);
+                                            geomBox.applyMatrix4(child.matrixWorld);
+                                            box.expandByBox(geomBox);
+                                            boundsFound = true;
+                                        }
+                                    }
+                                }
+                            });
+                            if (boundsFound) {
+                                console.log('Found bounds from traversal:', box.min, box.max);
+                            }
+                        }
+                        
+                        // Method 5: Check if SplatMesh has any bounds properties or internal data
+                        if (!boundsFound) {
+                            // Try accessing internal properties that might contain bounds
+                            if (splatMesh.boundingBox) {
+                                box.copy(splatMesh.boundingBox);
+                                boundsFound = true;
+                            } else if (splatMesh.userData && splatMesh.userData.bounds) {
+                                const bounds = splatMesh.userData.bounds;
+                                box.setFromPoints([
+                                    new THREE.Vector3(bounds.min.x, bounds.min.y, bounds.min.z),
+                                    new THREE.Vector3(bounds.max.x, bounds.max.y, bounds.max.z)
+                                ]);
+                                boundsFound = true;
+                            }
+                        }
+                        
+                        // Method 6: Use bounds from PLY header if available
+                        if (!boundsFound && window.plyBounds) {
+                            const plyBounds = window.plyBounds;
+                            box.setFromPoints([
+                                new THREE.Vector3(plyBounds.min.x, plyBounds.min.y, plyBounds.min.z),
+                                new THREE.Vector3(plyBounds.max.x, plyBounds.max.y, plyBounds.max.z)
+                            ]);
+                            boundsFound = true;
+                            console.log('Found bounds from PLY header:', box.min, box.max);
+                        }
+                        
+                        // Fallback: use default bounds if still empty
+                        if (!boundsFound || box.isEmpty() || (box.max.x === box.min.x && box.max.y === box.min.y && box.max.z === box.min.z)) {
+                            console.warn('Could not calculate scene bounds from geometry, using sampling method...');
+                            
+                            // Try sampling approach: render from different positions and detect visible area
+                            // This is a fallback that uses reasonable defaults based on typical Gaussian Splatting scenes
+                            // Most indoor scenes are roughly 5-20 units in size
+                            const defaultSize = 15; // Reasonable default for indoor scenes
+                            box.setFromCenterAndSize(new THREE.Vector3(0, 0, 0), new THREE.Vector3(defaultSize, defaultSize, defaultSize));
+                            console.warn('Using default bounds:', box.min, box.max);
+                        }
+                        
+                        center = box.getCenter(new THREE.Vector3());
+                        size = box.getSize(new THREE.Vector3());
+                        
+                        // Final check: if size is still zero or invalid, use defaults
+                        if (size.x === 0 && size.y === 0 && size.z === 0) {
+                            console.warn('Bounds are still zero, forcing default bounds');
+                            const defaultSize = 15;
+                            box.setFromCenterAndSize(new THREE.Vector3(0, 0, 0), new THREE.Vector3(defaultSize, defaultSize, defaultSize));
+                            center = box.getCenter(new THREE.Vector3());
+                            size = box.getSize(new THREE.Vector3());
+                        }
+                        
+                        window.sceneCenter.copy(center);
+                        window.sceneSize.copy(size);
+                        
+                        // Calculate camera radius to be inside the mesh
+                        // Use a fraction of the smallest dimension to ensure camera stays inside
+                        const minDim = Math.min(size.x, size.y, size.z);
+                        const maxDim = Math.max(size.x, size.y, size.z);
+                        
+                        // Use 0.3-0.4 of the minimum dimension to ensure camera is well inside
+                        // This gives a nice interior view
+                        let cameraRadius = minDim * 0.35;
+                        
+                        // If scene is very small, use a fraction of max dimension instead
+                        if (cameraRadius < 0.5) {
+                            cameraRadius = maxDim * 0.25;
+                        }
+                        
+                        // Ensure minimum radius for very small scenes
+                        if (cameraRadius < 0.1) {
+                            cameraRadius = 1.0; // Default minimum radius
+                        }
+                        
+                        window.cameraRadius = cameraRadius;
+                        
+                        // Store bounds before rotation
+                        const boundsBeforeRotation = {
+                            center: center.clone(),
+                            size: size.clone(),
+                            box: box.clone()
+                        };
+                        
+                        // Rotate the scene 180 degrees around Y-axis to fix flipped orientation
+                        splatMesh.rotateY(Math.PI);
+                        
+                        // Recalculate bounds after rotation, but only if we had valid bounds before
+                        // If we were using default bounds, keep them (rotation doesn't change default bounds)
+                        if (boundsFound) {
+                            splatMesh.updateMatrixWorld(true);
+                            const rotatedBox = new THREE.Box3().setFromObject(splatMesh);
+                            
+                            // Only update if we got valid bounds from rotation
+                            if (!rotatedBox.isEmpty() && !(rotatedBox.max.x === rotatedBox.min.x && rotatedBox.max.y === rotatedBox.min.y && rotatedBox.max.z === rotatedBox.min.z)) {
+                                box = rotatedBox;
+                                center = box.getCenter(new THREE.Vector3());
+                                size = box.getSize(new THREE.Vector3());
+                            }
+                            // Otherwise keep the bounds we had before rotation
+                        }
+                        // If we were using default bounds, keep them as-is
+                        
+                        window.sceneCenter.copy(center);
+                        window.sceneSize.copy(size);
+                        
+                        // Set initial camera position (inside the mesh)
+                        camera.position.set(center.x, center.y, center.z + cameraRadius);
+                        camera.lookAt(center);
+                        
+                        window.sceneReady = true;
+                        console.log('Scene ready! Center:', {x: center.x, y: center.y, z: center.z}, 'Size:', {x: size.x, y: size.y, z: size.z}, 'Radius:', cameraRadius);
+                        window.dispatchEvent(new CustomEvent('scene-loaded'));
+                    } catch (e) {
+                        console.error('Error calculating scene bounds:', e);
+                        window.dispatchEvent(new CustomEvent('scene-error', { 
+                            detail: new Error(`Failed to calculate bounds: ${e.message}`) 
+                        }));
+                    }
+                }, 1000); // Longer delay to ensure SplatMesh is fully ready and rendered
+            };
+            
+            // Set up load event listener BEFORE adding to scene
+            splatMesh.addEventListener('load', handleLoad);
+
+            splatMesh.addEventListener('error', (error) => {
+                console.error('Error loading splat mesh:', error);
+                console.error('Error details:', JSON.stringify(error, null, 2));
+                window.dispatchEvent(new CustomEvent('scene-error', { detail: error }));
+            });
+            
+            // Add progress listener if available
+            if (splatMesh.addEventListener && typeof splatMesh.addEventListener === 'function') {
+                splatMesh.addEventListener('progress', (event) => {
+                    console.log('SplatMesh parsing progress:', event);
+                });
+            }
+
+            // Add to scene - this should trigger the load
+            scene.add(splatMesh);
+            console.log('SplatMesh added to scene, waiting for load event...');
+            
+            // Poll to check if SplatMesh has loaded (some implementations don't fire events reliably)
+            let pollCount = 0;
+            const maxPolls = 300; // 30 seconds max (100ms intervals)
+            const pollInterval = setInterval(() => {
+                pollCount++;
+                
+                // Check if SplatMesh has geometry/children (indicates it's loaded)
+                if (splatMesh.children && splatMesh.children.length > 0) {
+                    clearInterval(pollInterval);
+                    // Call the handler directly instead of dispatching event
+                    handleLoad();
+                } else if (splatMesh.geometry || splatMesh.material) {
+                    clearInterval(pollInterval);
+                    // Call the handler directly instead of dispatching event
+                    handleLoad();
+                } else if (pollCount >= maxPolls) {
+                    console.warn('SplatMesh polling timeout - may not have loaded properly');
+                    clearInterval(pollInterval);
+                } else if (pollCount % 50 === 0) {
+                    console.log(`Still waiting for SplatMesh to load... (${pollCount * 0.1}s)`);
+                }
+            }, 100);
+        }
+
+        // Animation function - can be called externally
+        window.updateCamera = (progress, position, target) => {
+            if (!window.sceneReady) return;
+            
+            if (position && target) {
+                // Use provided position and target
+                camera.position.set(position.x, position.y, position.z);
+                camera.lookAt(target.x, target.y, target.z);
+            } else {
+                // Fallback to circular orbit
+                const angle = progress * Math.PI * 2;
+                const radius = window.cameraRadius;
+                const height = window.sceneSize.y * 0.3;
+                
+                camera.position.x = window.sceneCenter.x + Math.cos(angle) * radius;
+                camera.position.y = window.sceneCenter.y + Math.sin(angle * 0.5) * height;
+                camera.position.z = window.sceneCenter.z + Math.sin(angle) * radius;
+                camera.lookAt(window.sceneCenter);
+            }
+        };
+
+        // Render function - can be called externally
+        window.renderFrame = () => {
+            renderer.render(scene, camera);
+        };
+
+        // Export canvas for frame capture
+        window.getCanvas = () => {
+            return renderer.domElement;
+        };
+    </script>
+</body>
+</html>
+

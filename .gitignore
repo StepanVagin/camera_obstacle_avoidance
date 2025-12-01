@@ -1,0 +1,15 @@
+node_modules/
+outputs/
+temp_frames/
+*.mp4
+*.png
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/

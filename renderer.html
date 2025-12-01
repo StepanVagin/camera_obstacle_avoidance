@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gaussian Splatting Renderer</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #000;
+        }
+        #container {
+            width: 1920px;
+            height: 1080px;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div id="container"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { SplatMesh } from '@sparkjsdev/spark';
+
+        // Scene setup
+        const container = document.getElementById('container');
+        const width = 1920;
+        const height = 1080;
+        
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(60, width / height, 0.1, 1000);
+        
+        const renderer = new THREE.WebGLRenderer({ 
+            antialias: true,
+            preserveDrawingBuffer: true // Important for frame capture
+        });
+        renderer.setSize(width, height);
+        renderer.setPixelRatio(1); // Fixed pixel ratio for consistent output
+        container.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+        scene.add(ambientLight);
+
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 0.5);
+        directionalLight.position.set(5, 5, 5);
+        scene.add(directionalLight);
+
+        // Global variables for camera animation
+        window.sceneReady = false;
+        window.sceneCenter = new THREE.Vector3();
+        window.sceneSize = new THREE.Vector3();
+        window.cameraRadius = 5;
+        
+        // Load the .ply file
+        const splatMesh = new SplatMesh({ 
+            url: './ConferenceHall.ply'
+        });
+
+        splatMesh.addEventListener('load', () => {
+            console.log('Splat mesh loaded successfully');
+            
+            // Calculate scene bounds
+            const box = new THREE.Box3().setFromObject(splatMesh);
+            const center = box.getCenter(new THREE.Vector3());
+            const size = box.getSize(new THREE.Vector3());
+            
+            window.sceneCenter.copy(center);
+            window.sceneSize.copy(size);
+            
+            const maxDim = Math.max(size.x, size.y, size.z);
+            const fov = camera.fov * (Math.PI / 180);
+            let cameraZ = Math.abs(maxDim / 2 / Math.tan(fov / 2));
+            cameraZ *= 1.5; // Add some padding
+            
+            window.cameraRadius = cameraZ;
+            
+            // Set initial camera position
+            camera.position.set(center.x, center.y, center.z + cameraZ);
+            camera.lookAt(center);
+            
+            window.sceneReady = true;
+            window.dispatchEvent(new CustomEvent('scene-loaded'));
+        });
+
+        splatMesh.addEventListener('error', (error) => {
+            console.error('Error loading splat mesh:', error);
+            window.dispatchEvent(new CustomEvent('scene-error', { detail: error }));
+        });
+
+        scene.add(splatMesh);
+
+        // Animation function - can be called externally
+        window.updateCamera = (progress) => {
+            if (!window.sceneReady) return;
+            
+            // Circular orbit around the scene center
+            const angle = progress * Math.PI * 2; // Full rotation
+            const radius = window.cameraRadius;
+            const height = window.sceneSize.y * 0.3; // Slight vertical movement
+            
+            camera.position.x = window.sceneCenter.x + Math.cos(angle) * radius;
+            camera.position.y = window.sceneCenter.y + Math.sin(angle * 0.5) * height;
+            camera.position.z = window.sceneCenter.z + Math.sin(angle) * radius;
+            
+            camera.lookAt(window.sceneCenter);
+        };
+
+        // Render function - can be called externally
+        window.renderFrame = () => {
+            renderer.render(scene, camera);
+        };
+
+        // Export canvas for frame capture
+        window.getCanvas = () => {
+            return renderer.domElement;
+        };
+    </script>
+</body>
+</html>
+
